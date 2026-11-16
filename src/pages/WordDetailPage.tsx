@@ -1,8 +1,9 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { dictionaryDb } from '../db/dictionaryDb'
-import { userDb } from '../db/userDb'
+import { ensureSettings, userDb } from '../db/userDb'
 import type { UserWord } from '../types'
 import { retrievability } from '../services/fsrsService'
+import { cardStage } from '../utils/progress'
 import { SpeakButton } from '../components/SpeakButton'
 import { requestSync } from '../services/syncService'
 
@@ -46,7 +47,17 @@ export function WordDetailPage({
           .reverse()
           .sortBy('reviewedAt')
       : []
-    return { word, meanings, definitions, pronunciations, examples, card, logs }
+    const settings = await ensureSettings()
+    return {
+      word,
+      meanings,
+      definitions,
+      pronunciations,
+      examples,
+      card,
+      logs,
+      stage: card ? cardStage(card, settings.promotionStabilityDays) : null
+    }
   }, [userWord.id])
   if (!data)
     return (
@@ -139,6 +150,14 @@ export function WordDetailPage({
             <div>
               <dt>Status</dt>
               <dd>{data.card.mastered ? '定着' : '学習中'}</dd>
+            </div>
+            <div>
+              <dt>Stage</dt>
+              <dd>
+                <span className="badge">
+                  {data.stage === 'production' ? 'タイピング' : '認識'}
+                </span>
+              </dd>
             </div>
           </dl>
         </section>

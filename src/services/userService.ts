@@ -17,11 +17,11 @@ export async function registerWord(word: DictionaryWord | null, custom: { lemma:
     sourceStatus: word?.sourceStatus ?? 'userProvided', isActive: true }
   await userDb.transaction('rw', [userDb.userWords, userDb.studyCards, userDb.userExpressions], async () => {
     await userDb.userWords.add(userWord)
-    await userDb.studyCards.add({ id: id('card'), targetType: 'word', targetId: userWord.id, fsrsCardData: newFsrsCard(), createdAt: now, lastReviewedAt: null, mastered: false, introductionSeen: false, promptCursor: 0 })
+    await userDb.studyCards.add({ id: id('card'), targetType: 'word', targetId: userWord.id, fsrsCardData: newFsrsCard(), createdAt: now, lastReviewedAt: null, mastered: false, introductionSeen: false, promptCursor: 0, stage: 'recognition' })
     for (const expression of expressions) {
       const relation: UserExpression = { id: id('ue'), expressionId: expression.id, parentUserWordId: userWord.id, enabled: true, addedAt: now }
       await userDb.userExpressions.add(relation)
-      await userDb.studyCards.add({ id: id('card'), targetType: 'expression', targetId: relation.id, fsrsCardData: newFsrsCard(), createdAt: now, lastReviewedAt: null, mastered: false, introductionSeen: false, promptCursor: 0 })
+      await userDb.studyCards.add({ id: id('card'), targetType: 'expression', targetId: relation.id, fsrsCardData: newFsrsCard(), createdAt: now, lastReviewedAt: null, mastered: false, introductionSeen: false, promptCursor: 0, stage: 'recognition' })
     }
   })
   await updateDailySnapshot()
@@ -36,7 +36,7 @@ export async function registerStandaloneExpression(expression: DictionaryExpress
   const relation: UserExpression = { id: id('ue'), expressionId: expression.id, parentUserWordId: null, enabled: true, addedAt: now }
   await userDb.transaction('rw', [userDb.userExpressions, userDb.studyCards], async () => {
     await userDb.userExpressions.add(relation)
-    await userDb.studyCards.add({ id: id('card'), targetType: 'expression', targetId: relation.id, fsrsCardData: newFsrsCard(), createdAt: now, lastReviewedAt: null, mastered: false, introductionSeen: false, promptCursor: 0 })
+    await userDb.studyCards.add({ id: id('card'), targetType: 'expression', targetId: relation.id, fsrsCardData: newFsrsCard(), createdAt: now, lastReviewedAt: null, mastered: false, introductionSeen: false, promptCursor: 0, stage: 'recognition' })
   })
   await updateDailySnapshot()
   requestSync()

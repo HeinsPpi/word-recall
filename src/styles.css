@@ -520,6 +520,36 @@ h3 {
   gap: 8px;
   margin-top: 12px;
 }
+.choice-meta {
+  color: var(--muted);
+  margin: -14px 0 18px;
+}
+.choice-list {
+  display: grid;
+  gap: 8px;
+}
+.choice {
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: inherit;
+  padding: 13px 14px;
+  font-size: 1rem;
+}
+.choice:disabled {
+  opacity: 1;
+  color: var(--muted);
+}
+.choice.is-correct {
+  border-color: #287c5b;
+  color: inherit;
+  font-weight: 700;
+}
+.choice.is-chosen {
+  border-color: var(--danger);
+  color: inherit;
+}
 .hint {
   color: var(--accent-dark);
   font-weight: 700;

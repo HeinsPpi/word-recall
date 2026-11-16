@@ -1,5 +1,6 @@
 import Dexie, { type EntityTable } from 'dexie'
 import type { AppSettings, ProgressSnapshot, ReviewLog, StudyCard, SyncMeta, SyncState, UserExpression, UserWord } from '../types'
+import { cardStage, DEFAULT_PROMOTION_STABILITY_DAYS } from '../utils/progress'
 
 export class UserDatabase extends Dexie {
   userWords!: EntityTable<UserWord, 'id'>
@@ -23,18 +24,32 @@ export class UserDatabase extends Dexie {
       reviewLogs: '&id, cardId, reviewedAt, [cardId+reviewedAt]', appSettings: '&id', progressSnapshots: '&id, date',
       syncMeta: '&id, userId, [userId+tableName+recordId]', syncState: '&id'
     })
+    this.version(3).stores({
+      userWords: '&id, &normalizedLemma, addedAt, isActive', userExpressions: '&id, expressionId, parentUserWordId, enabled',
+      studyCards: '&id, [targetType+targetId], targetType, targetId, lastReviewedAt, mastered, introductionSeen, fsrsCardData.due',
+      reviewLogs: '&id, cardId, reviewedAt, [cardId+reviewedAt]', appSettings: '&id', progressSnapshots: '&id, date',
+      syncMeta: '&id, userId, [userId+tableName+recordId]', syncState: '&id'
+    }).upgrade(async (tx) => {
+      const settings = await tx.table<AppSettings, string>('appSettings').get('settings')
+      const promotionDays = settings?.promotionStabilityDays ?? DEFAULT_PROMOTION_STABILITY_DAYS
+      await tx.table<StudyCard, string>('studyCards').toCollection().modify((card) => { card.stage = cardStage(card, promotionDays) })
+    })
   }
 }
 export const userDb = new UserDatabase()
 
 export const defaultSettings: AppSettings = {
   id: 'settings', totalEncounteredWords: null, desiredRetention: 0.9, masteryStabilityDays: 30,
-  dictionaryVersion: null, lastBackupAt: null
+  promotionStabilityDays: DEFAULT_PROMOTION_STABILITY_DAYS, dictionaryVersion: null, lastBackupAt: null
 }
 
 export async function ensureSettings(): Promise<AppSettings> {
   const current = await userDb.appSettings.get('settings')
-  if (current) return current
+  if (current) {
+    // Records saved (or synced from older clients) before a setting existed are read with its default.
+    // The stored record is left untouched here because this also runs inside live queries.
+    return typeof current.promotionStabilityDays === 'number' ? current : { ...current, promotionStabilityDays: defaultSettings.promotionStabilityDays }
+  }
   await userDb.appSettings.put(defaultSettings)
   return defaultSettings
 }

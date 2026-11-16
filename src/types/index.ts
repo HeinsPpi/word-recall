@@ -130,7 +130,10 @@ export interface StudyCard {
   mastered: boolean
   introductionSeen: boolean
   promptCursor: number
+  /** Missing on records written before the two-stage study format; read it through cardStage(). */
+  stage?: StudyStage
 }
+export type StudyStage = 'recognition' | 'production'
 export interface FsrsCardRecord {
   due: string
   stability: number
@@ -160,6 +163,7 @@ export interface AppSettings {
   totalEncounteredWords: number | null
   desiredRetention: number
   masteryStabilityDays: number
+  promotionStabilityDays: number
   dictionaryVersion: string | null
   lastBackupAt: string | null
 }
@@ -192,14 +196,17 @@ export interface SyncState {
   lastSyncedAt: string | null
   userId?: string
 }
-export type PromptType =
+export type TypingPromptType =
   'definition' | 'exampleCloze' | 'expressionCloze' | 'japaneseFallback'
+export type PromptType = TypingPromptType | 'meaningChoice'
 export interface StudyPrompt {
   type: PromptType
   prompt: string
   answer: string
   meaning: string | null
   definition: string | null
+  /** Japanese meanings for meaningChoice, including the correct one. */
+  choices?: string[]
 }
 
 export interface ManifestShard {

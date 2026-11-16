@@ -1,5 +1,5 @@
 import { dictionaryDb } from '../db/dictionaryDb'
-import type { Definition, DictionaryExpression, DictionaryWord, Example, ExpressionExample, ExpressionMeaning, Meaning, Pronunciation, StudyPrompt, WiktionaryExistence } from '../types'
+import type { CefrLevel, Definition, DictionaryExpression, DictionaryWord, Example, ExpressionExample, ExpressionMeaning, Meaning, Pronunciation, StudyPrompt, WiktionaryExistence } from '../types'
 import { rankExpressions } from '../utils/expressions'
 import { levenshtein } from '../utils/typo'
 import { normalizeLookup } from '../utils/normalize'
@@ -73,4 +73,74 @@ export function makeExpressionPrompts(text: string, meanings: ExpressionMeaning[
   }
   if (prompts.length === 0 && meaning) prompts.push({ type: 'japaneseFallback', prompt: meaning, answer: text, meaning, definition: null })
   return prompts
+}
+
+export interface MeaningChoiceTarget { kind: 'word' | 'expression'; id: string | null; answer: string; meaning: string | null; definition: string | null; pos: string[]; cefr: CefrLevel | null }
+export interface MeaningChoiceCandidate { text: string; pos: string[]; cefr: CefrLevel | null }
+type Random = () => number
+
+const cefrLevels: CefrLevel[] = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2']
+const choiceKey = (text: string) => text.normalize('NFKC').replace(/\s+/g, '')
+function cefrDistance(a: CefrLevel | null, b: CefrLevel | null): number { return a && b ? Math.abs(cefrLevels.indexOf(a) - cefrLevels.indexOf(b)) : cefrLevels.length }
+/** Lower is a closer distractor: same POS first, then nearby CEFR level, then anything else. */
+function distractorScore(target: Pick<MeaningChoiceTarget, 'pos' | 'cefr'>, candidate: Pick<MeaningChoiceCandidate, 'pos' | 'cefr'>): number {
+  return (candidate.pos.some((p) => target.pos.includes(p)) ? 0 : 10) + cefrDistance(target.cefr, candidate.cefr)
+}
+function rankByScore<T>(items: T[], score: (item: T) => number, random: Random): T[] {
+  return items.map((item) => ({ item, score: score(item), tie: random() })).sort((a, b) => a.score - b.score || a.tie - b.tie).map((x) => x.item)
+}
+function shuffle<T>(items: T[], random: Random): T[] {
+  const result = [...items]
+  for (let i = result.length - 1; i > 0; i -= 1) { const j = Math.floor(random() * (i + 1)); [result[i], result[j]] = [result[j], result[i]] }
+  return result
+}
+
+/** Builds a four-way Japanese meaning question, or null when the item has no meaning or fewer than three usable distractors. */
+export function makeMeaningChoicePrompt(target: Omit<MeaningChoiceTarget, 'kind' | 'id'>, candidates: MeaningChoiceCandidate[], random: Random = Math.random): StudyPrompt | null {
+  if (!target.meaning?.trim()) return null
+  const meaning = target.meaning.trim()
+  const seen = new Set([choiceKey(meaning)])
+  const distractors: string[] = []
+  for (const candidate of rankByScore(candidates, (c) => distractorScore(target, c), random)) {
+    const text = candidate.text.trim(); const key = choiceKey(text)
+    if (!key || seen.has(key)) continue
+    seen.add(key); distractors.push(text)
+    if (distractors.length === 3) break
+  }
+  if (distractors.length < 3) return null
+  return { type: 'meaningChoice', prompt: target.answer, answer: target.answer, meaning, definition: target.definition, choices: shuffle([meaning, ...distractors], random) }
+}
+
+const candidatePoolSize = 24
+async function randomSlice<T>(collection: { count(): Promise<number>; offset(n: number): { limit(n: number): { toArray(): Promise<T[]> } } }, size: number, random: Random): Promise<T[]> {
+  const count = await collection.count()
+  return collection.offset(Math.floor(random() * Math.max(0, count - size))).limit(size).toArray()
+}
+
+async function wordCandidates(target: MeaningChoiceTarget, random: Random): Promise<MeaningChoiceCandidate[]> {
+  const levels = target.cefr ? cefrLevels.filter((level) => cefrDistance(level, target.cefr) <= 1) : []
+  const pools = await Promise.all([
+    ...levels.map((level) => randomSlice<DictionaryWord>(dictionaryDb.words.where('cefrLevel').equals(level), 200, random)),
+    randomSlice<DictionaryWord>(dictionaryDb.words.toCollection(), 100, random)
+  ])
+  const words = [...new Map(pools.flat().filter((w) => w.id !== target.id).map((w) => [w.id, w])).values()]
+  const picked = rankByScore(words, (w) => distractorScore(target, { pos: w.pos, cefr: w.cefrLevel }), random).slice(0, candidatePoolSize)
+  const byId = new Map(picked.map((w) => [w.id, w]))
+  const meanings = await dictionaryDb.meanings.where('wordId').anyOf([...byId.keys()]).toArray()
+  return meanings.filter((m) => m.language === 'ja').map((m) => ({ text: m.text, pos: byId.get(m.wordId)?.pos ?? [], cefr: byId.get(m.wordId)?.cefrLevel ?? null }))
+}
+
+async function expressionCandidates(target: MeaningChoiceTarget, random: Random): Promise<MeaningChoiceCandidate[]> {
+  const expressions = (await dictionaryDb.expressions.toArray()).filter((x) => x.id !== target.id)
+  const picked = rankByScore(expressions, (x) => cefrDistance(target.cefr, x.cefrLevel), random).slice(0, candidatePoolSize)
+  const byId = new Map(picked.map((x) => [x.id, x]))
+  const meanings = await dictionaryDb.expressionMeanings.where('expressionId').anyOf([...byId.keys()]).toArray()
+  return meanings.filter((m) => m.language === 'ja').map((m) => ({ text: m.text, pos: [], cefr: byId.get(m.expressionId)?.cefrLevel ?? null }))
+}
+
+/** Recognition-stage question. Distractors come only from other dictionary entries of the same kind. */
+export async function makeMeaningChoice(target: MeaningChoiceTarget, random: Random = Math.random): Promise<StudyPrompt | null> {
+  if (!target.meaning?.trim()) return null
+  const candidates = target.kind === 'word' ? await wordCandidates(target, random) : await expressionCandidates(target, random)
+  return makeMeaningChoicePrompt(target, candidates, random)
 }

@@ -7,7 +7,9 @@ import {
   expressionDetails,
   getWordDetails,
   makeExpressionPrompts,
-  makePrompts
+  makeMeaningChoice,
+  makePrompts,
+  type MeaningChoiceTarget
 } from '../services/dictionaryService'
 import { scheduleReview } from '../services/fsrsService'
 import { normalizeAnswer } from '../utils/normalize'
@@ -15,6 +17,7 @@ import { isSafeTypo } from '../utils/typo'
 import { SpeakButton } from '../components/SpeakButton'
 import { updateDailySnapshot } from '../services/userService'
 import { requestSync } from '../services/syncService'
+import { cardStage } from '../utils/progress'
 
 interface StudyItem {
   card: StudyCard
@@ -33,9 +36,26 @@ interface AnswerState {
   typo: boolean
   expected: string
   user: string
+  promoted: boolean
+}
+type LoadedItem = StudyItem & { choiceTarget: MeaningChoiceTarget }
+
+/** Recognition-stage cards get a meaning choice; when one cannot be built they keep the typing prompts. */
+async function loadStudyItem(
+  card: StudyCard,
+  promotionDays: number
+): Promise<StudyItem | null> {
+  const loaded = await loadItem(card)
+  if (!loaded) return null
+  const { choiceTarget, ...item } = loaded
+  const choice =
+    cardStage(card, promotionDays) === 'recognition'
+      ? await makeMeaningChoice(choiceTarget)
+      : null
+  return choice ? { ...item, prompts: [choice] } : item
 }
 
-async function loadItem(card: StudyCard): Promise<StudyItem | null> {
+async function loadItem(card: StudyCard): Promise<LoadedItem | null> {
   if (card.targetType === 'word') {
     const userWord = await userDb.userWords.get(card.targetId)
     if (!userWord) return null
@@ -49,24 +69,44 @@ async function loadItem(card: StudyCard): Promise<StudyItem | null> {
         definition: userWord.customDefinitionEn,
         example: userWord.customExample
       })
+      const meaning =
+        userWord.customMeaningJa ??
+        d.meanings.find((m) => m.language === 'ja')?.text ??
+        null
+      const definition =
+        userWord.customDefinitionEn ?? d.definitions[0]?.text ?? null
       return {
         card,
         label: userWord.lemma,
         pos: dictionaryWord.pos.join(' · '),
         cefr: dictionaryWord.cefrLevel,
         ipa: d.pronunciations[0]?.ipa ?? null,
-        meaning:
-          userWord.customMeaningJa ??
-          d.meanings.find((m) => m.language === 'ja')?.text ??
-          null,
-        definition:
-          userWord.customDefinitionEn ?? d.definitions[0]?.text ?? null,
+        meaning,
+        definition,
         example: userWord.customExample ?? d.examples[0]?.sentence ?? null,
-        prompts
+        prompts,
+        choiceTarget: {
+          kind: 'word',
+          id: dictionaryWord.id,
+          answer: userWord.lemma,
+          meaning,
+          definition,
+          pos: dictionaryWord.pos,
+          cefr: dictionaryWord.cefrLevel
+        }
       }
     }
     return {
       card,
+      choiceTarget: {
+        kind: 'word',
+        id: null,
+        answer: userWord.lemma,
+        meaning: userWord.customMeaningJa,
+        definition: userWord.customDefinitionEn,
+        pos: [],
+        cefr: null
+      },
       label: userWord.lemma,
       pos: '',
       cefr: null,
@@ -92,16 +132,26 @@ async function loadItem(card: StudyCard): Promise<StudyItem | null> {
   if (!relation) return null
   const d = await expressionDetails(relation.expressionId)
   if (!d) return null
+  const meaning = d.meanings.find((m) => m.language === 'ja')?.text ?? null
   return {
     card,
     label: d.expression.text,
     pos: 'expression',
     cefr: d.expression.cefrLevel,
     ipa: null,
-    meaning: d.meanings.find((m) => m.language === 'ja')?.text ?? null,
+    meaning,
     definition: null,
     example: d.examples[0]?.sentence ?? null,
-    prompts: makeExpressionPrompts(d.expression.text, d.meanings, d.examples)
+    prompts: makeExpressionPrompts(d.expression.text, d.meanings, d.examples),
+    choiceTarget: {
+      kind: 'expression',
+      id: d.expression.id,
+      answer: d.expression.text,
+      meaning,
+      definition: null,
+      pos: [],
+      cefr: d.expression.cefrLevel
+    }
   }
 }
 
@@ -153,7 +203,10 @@ export function StudyPage() {
       }
       return
     }
-    void loadItem(queue[index]).then(setItem)
+    const card = queue[index]
+    void ensureSettings()
+      .then((settings) => loadStudyItem(card, settings.promotionStabilityDays))
+      .then(setItem)
   }, [queue, index])
   const prompt = useMemo(
     () =>
@@ -257,13 +310,30 @@ export function StudyPage() {
         currentItem.card.targetType === 'expression'
       )
     const rating: 1 | 2 | 3 = exact ? (hint > 0 ? 2 : 3) : typo ? 2 : 1
-    const state = {
+    await record({
       rating,
       correct: exact,
       typo,
       expected: currentPrompt.answer,
-      user: answer
-    }
+      user: answer,
+      promoted: false
+    })
+  }
+  /** `choice` is null for 分からない; it is logged as an empty answer. */
+  async function choose(choice: string | null) {
+    if (answerState) return
+    const correct = choice !== null && choice === currentPrompt.meaning
+    await record({
+      rating: correct ? (hint > 0 ? 2 : 3) : 1,
+      correct,
+      typo: false,
+      expected: currentPrompt.answer,
+      user: choice ?? '',
+      promoted: false
+    })
+  }
+  async function record(state: AnswerState) {
+    const { rating, typo } = state
     setAnswerState(state)
     const settings = await ensureSettings()
     const reviewedAt = new Date()
@@ -273,7 +343,7 @@ export function StudyPage() {
       reviewedAt: reviewedAt.toISOString(),
       rating,
       promptType: currentPrompt.type,
-      userAnswer: answer,
+      userAnswer: state.user,
       expectedAnswer: currentPrompt.answer,
       usedHint: hint > 0,
       wasTypo: typo,
@@ -292,7 +362,8 @@ export function StudyPage() {
       settings.desiredRetention,
       logs,
       settings.masteryStabilityDays,
-      reviewedAt
+      reviewedAt,
+      settings.promotionStabilityDays
     )
     // A new item is introduced by recalling it, not by exposing its answer.
     // The first submitted attempt completes the introduction regardless of rating.
@@ -307,8 +378,14 @@ export function StudyPage() {
       }
     )
     requestSync()
+    if (
+      cardStage(currentItem.card, settings.promotionStabilityDays) ===
+        'recognition' &&
+      updated.stage === 'production'
+    )
+      setAnswerState((current) => current && { ...current, promoted: true })
     resultRef.current.reviewed += 1
-    if (exact) resultRef.current.correct += 1
+    if (state.correct) resultRef.current.correct += 1
     if (rating === 1) {
       resultRef.current.again += 1
       if (!resultRef.current.struggled.includes(currentItem.label))
@@ -331,57 +408,117 @@ export function StudyPage() {
         {index + 1} / {queue.length}
       </div>
       <section className="question-card">
-        <p className="prompt-label">
-          {prompt.type === 'definition'
-            ? 'ENGLISH DEFINITION'
-            : prompt.type === 'japaneseFallback'
-              ? 'MEANING'
-              : 'COMPLETE THE SENTENCE'}
-        </p>
-        <h1>{prompt.prompt}</h1>
-        {hint >= 1 && (
-          <p className="hint" role="status">
-            {prompt.answer[0]}
-            {'_'.repeat(Math.max(1, prompt.answer.length - 1))}
-          </p>
-        )}
-        {hint >= 2 && (
-          <p className="hint" role="status">
-            {prompt.meaning ?? `${prompt.answer.length}文字 · ${item.pos}`}
-          </p>
-        )}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault()
-            void submit()
-          }}
-        >
-          <input
-            autoFocus
-            value={answer}
-            onChange={(e) => setAnswer(e.target.value)}
-            disabled={Boolean(answerState)}
-            aria-label="答え"
-            autoComplete="off"
-            autoCorrect="off"
-            autoCapitalize="none"
-            spellCheck={false}
-          />
-          {!answerState && (
-            <div className="answer-actions">
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => setHint((h) => Math.min(2, h + 1))}
-              >
-                Hint
-              </button>
-              <button className="primary" disabled={!answer.trim()}>
-                回答
-              </button>
+        {prompt.type === 'meaningChoice' ? (
+          <>
+            <p className="prompt-label">CHOOSE THE MEANING</p>
+            <h1>{prompt.prompt}</h1>
+            <p className="choice-meta">
+              {[item.pos, item.ipa && `/${item.ipa}/`]
+                .filter(Boolean)
+                .join(' · ')}{' '}
+              {item.cefr && <span className="badge">{item.cefr}</span>}
+            </p>
+            {hint >= 1 && (
+              <p className="hint" role="status">
+                {prompt.definition ??
+                  item.example ??
+                  `${prompt.meaning?.[0] ?? ''}…`}
+              </p>
+            )}
+            <div className="choice-list" role="group" aria-label="意味の選択肢">
+              {prompt.choices?.map((choice) => (
+                <button
+                  key={choice}
+                  type="button"
+                  className={`choice${
+                    answerState && choice === prompt.meaning
+                      ? ' is-correct'
+                      : answerState && choice === answerState.user
+                        ? ' is-chosen'
+                        : ''
+                  }`}
+                  disabled={Boolean(answerState)}
+                  onClick={() => void choose(choice)}
+                >
+                  {choice}
+                </button>
+              ))}
             </div>
-          )}
-        </form>
+            {!answerState && (
+              <div className="answer-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={hint >= 1}
+                  onClick={() => setHint(1)}
+                >
+                  Hint
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void choose(null)}
+                >
+                  分からない
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <p className="prompt-label">
+              {prompt.type === 'definition'
+                ? 'ENGLISH DEFINITION'
+                : prompt.type === 'japaneseFallback'
+                  ? 'MEANING'
+                  : 'COMPLETE THE SENTENCE'}
+            </p>
+            <h1>{prompt.prompt}</h1>
+            {hint >= 1 && (
+              <p className="hint" role="status">
+                {prompt.answer[0]}
+                {'_'.repeat(Math.max(1, prompt.answer.length - 1))}
+              </p>
+            )}
+            {hint >= 2 && (
+              <p className="hint" role="status">
+                {prompt.meaning ?? `${prompt.answer.length}文字 · ${item.pos}`}
+              </p>
+            )}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                void submit()
+              }}
+            >
+              <input
+                autoFocus
+                value={answer}
+                onChange={(e) => setAnswer(e.target.value)}
+                disabled={Boolean(answerState)}
+                aria-label="答え"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="none"
+                spellCheck={false}
+              />
+              {!answerState && (
+                <div className="answer-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    onClick={() => setHint((h) => Math.min(2, h + 1))}
+                  >
+                    Hint
+                  </button>
+                  <button className="primary" disabled={!answer.trim()}>
+                    回答
+                  </button>
+                </div>
+              )}
+            </form>
+          </>
+        )}
         {answerState && (
           <div
             className={`feedback ${answerState.correct ? 'correct' : answerState.typo ? 'typo' : 'incorrect'}`}
@@ -396,7 +533,7 @@ export function StudyPage() {
             </h2>
             {!answerState.correct && (
               <p>
-                Your answer <strong>{answerState.user}</strong>
+                Your answer <strong>{answerState.user || '分からない'}</strong>
               </p>
             )}
             <p>
@@ -404,6 +541,9 @@ export function StudyPage() {
               <SpeakButton text={answerState.expected} />
             </p>
             {prompt.meaning && <p>{prompt.meaning}</p>}
+            {answerState.promoted && (
+              <p className="muted">次回からタイピングで復習します</p>
+            )}
             {!answerState.correct && (
               <section className="recall-review" aria-label="定義を確認">
                 <h3>定義を確認</h3>

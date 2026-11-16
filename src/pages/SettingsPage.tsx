@@ -102,6 +102,22 @@ export function SettingsPage() {
             }
           />
         </label>
+        <label>
+          タイピングへ進むStability{' '}
+          <strong>{settings.promotionStabilityDays}日</strong>
+          <input
+            type="range"
+            min="1"
+            max="30"
+            step="1"
+            value={settings.promotionStabilityDays}
+            onChange={(event) =>
+              void patchSettings({
+                promotionStabilityDays: Number(event.target.value)
+              })
+            }
+          />
+        </label>
       </section>
       <section className="settings-section">
         <h2>バックアップ</h2>
