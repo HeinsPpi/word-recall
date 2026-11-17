@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { defaultSettings, ensureSettings, userDb } from '../src/db/userDb'
 import { createBackup, validateBackup } from '../src/services/backupService'
-import { computeDailyPlan, daysBetween, localDateKey } from '../src/services/dailyPlan'
+import { addDays, computeDailyPlan, daysBetween, localDateKey, masteryLeadDays } from '../src/services/dailyPlan'
 import { newFsrsCard } from '../src/services/fsrsService'
 import type { AppSettings, ReviewLog, StudyCard } from '../src/types'
 
@@ -29,12 +29,20 @@ function settings(overrides: Partial<AppSettings> = {}): AppSettings {
 function target(offset: number): string {
   return localDateKey(new Date(2026, 10, 17 + offset, 12))
 }
+/** Default settings reserve 30 + 7 + 3 days between the last introduction and learnByDate. */
+const LEAD = 40
+/** learnByDate whose introduction deadline is `offset` local days from NOW under default settings. */
+function deadline(offset: number): string {
+  return target(offset + LEAD)
+}
 
 describe('fixed mode', () => {
   it('caps new cards at dailyNewLimit', () => {
     const plan = computeDailyPlan(unintroduced(100), [], settings({ dailyNewLimit: 40 }), NOW)
     expect(plan.mode).toBe('fixed')
     expect(plan.daysLeft).toBeNull()
+    expect(plan.leadDays).toBe(0)
+    expect(plan.introDeadline).toBeNull()
     expect(plan.baseQuota).toBe(40)
     expect(plan.newCards).toHaveLength(40)
     expect(plan.unintroducedTotal).toBe(100)
@@ -52,6 +60,13 @@ describe('fixed mode', () => {
     expect(plan.newCards).toHaveLength(0)
     expect(plan.remaining).toBe(0)
   })
+  it('ignores the stability settings that set the lead days', () => {
+    const plan = computeDailyPlan(unintroduced(100), [], settings({ dailyNewLimit: 25, masteryStabilityDays: 90, promotionStabilityDays: 20 }), NOW)
+    expect(plan.leadDays).toBe(0)
+    expect(plan.introDeadline).toBeNull()
+    expect(plan.baseQuota).toBe(25)
+    expect(plan.newCards).toHaveLength(25)
+  })
   it('picks words before expressions, then by id', () => {
     const cards = [card('b'), card('a', { targetType: 'expression' }), card('c'), card('a2')]
     const plan = computeDailyPlan(cards, [], settings({ dailyNewLimit: 3 }), NOW)
@@ -60,32 +75,50 @@ describe('fixed mode', () => {
 })
 
 describe('target-date mode', () => {
-  it('splits the remaining words over the remaining days, rounding up', () => {
+  it('splits the remaining words over the days left until the introduction deadline, rounding up', () => {
+    // Mastery target 68 days away (today included) minus 40 lead days leaves 28 days to introduce 509 words.
     const plan = computeDailyPlan(unintroduced(509), [], settings({ learnByDate: target(67) }), NOW)
     expect(plan.mode).toBe('date')
-    expect(plan.daysLeft).toBe(68)
-    expect(plan.baseQuota).toBe(8)
-    expect(plan.newCards).toHaveLength(8)
+    expect(plan.leadDays).toBe(40)
+    expect(plan.introDeadline).toBe(target(27))
+    expect(plan.daysLeft).toBe(28)
+    expect(plan.baseQuota).toBe(19)
+    expect(plan.newCards).toHaveLength(19)
   })
-  it('counts today and the target date: today is 1, tomorrow is 2', () => {
-    expect(computeDailyPlan([], [], settings({ learnByDate: target(0) }), NOW).daysLeft).toBe(1)
-    expect(computeDailyPlan([], [], settings({ learnByDate: target(1) }), NOW).daysLeft).toBe(2)
-    expect(computeDailyPlan([], [], settings({ learnByDate: target(-3) }), NOW).daysLeft).toBe(-2)
+  it('derives the lead days from the stability settings', () => {
+    expect(masteryLeadDays(settings())).toBe(40)
+    expect(masteryLeadDays(settings({ masteryStabilityDays: 60 }))).toBe(70)
+    expect(masteryLeadDays(settings({ promotionStabilityDays: 14 }))).toBe(47)
+    const plan = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: target(99), masteryStabilityDays: 60 }), NOW)
+    expect(plan.leadDays).toBe(70)
+    expect(plan.daysLeft).toBe(30)
+    expect(plan.baseQuota).toBe(4)
   })
-  it('makes every remaining word due when the target date is today or past', () => {
-    for (const offset of [0, -1, -30]) {
-      const plan = computeDailyPlan(unintroduced(120), [], settings({ learnByDate: target(offset), dailyNewLimit: 5 }), NOW)
+  it('sets the introduction deadline leadDays before the target date', () => {
+    expect(computeDailyPlan([], [], settings({ learnByDate: '2027-01-31' }), NOW).introDeadline).toBe('2026-12-22')
+    expect(computeDailyPlan([], [], settings({ learnByDate: '2027-03-15', promotionStabilityDays: 10 }), NOW).introDeadline).toBe('2027-01-31')
+    expect(addDays('2026-03-29', -1)).toBe('2026-03-28')
+    expect(addDays('2026-11-01', -1)).toBe('2026-10-31')
+  })
+  it('counts today and the introduction deadline: today is 1, tomorrow is 2', () => {
+    expect(computeDailyPlan([], [], settings({ learnByDate: deadline(0) }), NOW).daysLeft).toBe(1)
+    expect(computeDailyPlan([], [], settings({ learnByDate: deadline(1) }), NOW).daysLeft).toBe(2)
+    expect(computeDailyPlan([], [], settings({ learnByDate: deadline(-3) }), NOW).daysLeft).toBe(-2)
+  })
+  it('makes every remaining word due once the introduction deadline is today or past, even before the target date', () => {
+    for (const offset of [0, -1, -30, -LEAD, -LEAD - 1]) {
+      const plan = computeDailyPlan(unintroduced(120), [], settings({ learnByDate: deadline(offset), dailyNewLimit: 5 }), NOW)
       expect(plan.baseQuota).toBe(120)
       expect(plan.newCards).toHaveLength(120)
     }
   })
   it('ignores dailyNewLimit', () => {
-    const plan = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: target(1), dailyNewLimit: 0 }), NOW)
+    const plan = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: deadline(1), dailyNewLimit: 0 }), NOW)
     expect(plan.baseQuota).toBe(50)
   })
   it('lets tomorrow catch up after a skipped day', () => {
-    const today = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: target(9) }), NOW)
-    const nextDay = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: target(9) }), at(18, 12))
+    const today = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: deadline(9) }), NOW)
+    const nextDay = computeDailyPlan(unintroduced(100), [], settings({ learnByDate: deadline(9) }), at(18, 12))
     expect(today.baseQuota).toBe(10)
     expect(nextDay.baseQuota).toBe(12)
   })
@@ -109,13 +142,13 @@ describe('new cards introduced today', () => {
   })
   it('subtracts them in target-date mode as well', () => {
     // 97 left now + 3 introduced today = 100 at the start of the day, over 10 days.
-    const plan = computeDailyPlan(cards, logs, settings({ learnByDate: target(9) }), NOW)
+    const plan = computeDailyPlan(cards, logs, settings({ learnByDate: deadline(9) }), NOW)
     expect(plan.unintroducedTotal).toBe(97)
     expect(plan.baseQuota).toBe(10)
     expect(plan.remainingNewQuota).toBe(7)
   })
-  it('keeps the rest of today’s quota on the target date itself', () => {
-    const plan = computeDailyPlan(cards, logs, settings({ learnByDate: target(0) }), NOW)
+  it('keeps the rest of today’s quota on the introduction deadline itself', () => {
+    const plan = computeDailyPlan(cards, logs, settings({ learnByDate: deadline(0) }), NOW)
     expect(plan.baseQuota).toBe(100)
     expect(plan.newCards).toHaveLength(97)
   })
@@ -162,8 +195,9 @@ describe('local day boundary', () => {
     expect(before.doneToday).toBe(1)
   })
   it('counts days from the local date, not UTC', () => {
-    expect(computeDailyPlan([], [], settings({ learnByDate: '2026-11-18' }), at(17, 23, 59)).daysLeft).toBe(2)
-    expect(computeDailyPlan([], [], settings({ learnByDate: '2026-11-18' }), at(18, 0, 1)).daysLeft).toBe(1)
+    // Introduction deadline 2026-11-18.
+    expect(computeDailyPlan([], [], settings({ learnByDate: '2026-12-28' }), at(17, 23, 59)).daysLeft).toBe(2)
+    expect(computeDailyPlan([], [], settings({ learnByDate: '2026-12-28' }), at(18, 0, 1)).daysLeft).toBe(1)
     expect(daysBetween('2026-03-07', '2026-03-09')).toBe(2)
     expect(daysBetween('2026-10-31', '2026-11-02')).toBe(2)
   })

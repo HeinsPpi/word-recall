@@ -15,8 +15,15 @@ export interface DailyPlan {
   introducedToday: number
   /** Cards not introduced yet. */
   unintroducedTotal: number
-  /** Days from today to learnByDate counting both ends; null without a target date. 0 or less once it has passed. */
+  /**
+   * Target-date mode: days from today to introDeadline (not learnByDate) counting both ends, 0 or less once it
+   * has passed. null without a target date.
+   */
   daysLeft: number | null
+  /** Days reserved between introducing the last word and learnByDate so it can be mastered; 0 in fixed mode. */
+  leadDays: number
+  /** learnByDate minus leadDays as YYYY-MM-DD: the last day to introduce new words; null in fixed mode. */
+  introDeadline: string | null
   /** Today's new-card quota before subtracting introducedToday. */
   baseQuota: number
   remainingNewQuota: number
@@ -43,6 +50,17 @@ export function daysBetween(from: string, to: string): number {
   return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS)
 }
 
+/** Shifts a YYYY-MM-DD key by `days`, computed on UTC dates like daysBetween. */
+export function addDays(dateKey: string, days: number): string {
+  return new Date(Date.parse(`${dateKey}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
+}
+
+/** YYYY-MM-DD as M/D for display. */
+export function monthDay(dateKey: string): string {
+  const [, month, day] = dateKey.split('-').map(Number)
+  return `${month}/${day}`
+}
+
 export function isDateKey(value: unknown): value is string {
   if (typeof value !== 'string') return false
   const match = DATE_KEY.exec(value)
@@ -55,6 +73,14 @@ export function dailyNewLimit(settings: Pick<AppSettings, 'dailyNewLimit'>): num
   const limit = settings.dailyNewLimit
   if (typeof limit !== 'number' || !Number.isFinite(limit)) return DEFAULT_DAILY_NEW_LIMIT
   return Math.min(MAX_DAILY_NEW_LIMIT, Math.max(0, Math.floor(limit)))
+}
+
+/**
+ * Days a word needs between introduction and mastery: reach promotionStabilityDays to move on to typing, then
+ * masteryStabilityDays, plus 3 days of slack for the two Good typing answers on separate days and uneven answers.
+ */
+export function masteryLeadDays(settings: Pick<AppSettings, 'masteryStabilityDays' | 'promotionStabilityDays'>): number {
+  return settings.masteryStabilityDays + settings.promotionStabilityDays + 3
 }
 
 export function computeDailyPlan(cards: StudyCard[], reviewLogs: ReviewLog[], settings: AppSettings, now: Date): DailyPlan {
@@ -80,7 +106,10 @@ export function computeDailyPlan(cards: StudyCard[], reviewLogs: ReviewLog[], se
 
   const learnByDate = isDateKey(settings.learnByDate) ? settings.learnByDate : null
   const mode = learnByDate ? 'date' : 'fixed'
-  const daysLeft = learnByDate ? daysBetween(today, learnByDate) + 1 : null
+  // learnByDate is when every word should be mastered, so new words have to be in leadDays earlier.
+  const leadDays = learnByDate ? masteryLeadDays(settings) : 0
+  const introDeadline = learnByDate ? addDays(learnByDate, -leadDays) : null
+  const daysLeft = introDeadline ? daysBetween(today, introDeadline) + 1 : null
   // The target-date quota is split from the words left at the start of today. Cards introduced earlier today
   // are added back so finishing part of today's quota does not shrink what is left of it.
   const poolToday = unintroducedTotal + introducedToday
@@ -102,6 +131,8 @@ export function computeDailyPlan(cards: StudyCard[], reviewLogs: ReviewLog[], se
     introducedToday,
     unintroducedTotal,
     daysLeft,
+    leadDays,
+    introDeadline,
     baseQuota,
     remainingNewQuota,
     queue,

@@ -3,7 +3,7 @@ import { useLiveQuery } from 'dexie-react-hooks'
 import { AccountSection } from '../components/AccountSection'
 import { readSettings, userDb } from '../db/userDb'
 import { downloadBackup, restoreBackup } from '../services/backupService'
-import { computeDailyPlan, MAX_DAILY_NEW_LIMIT } from '../services/dailyPlan'
+import { computeDailyPlan, MAX_DAILY_NEW_LIMIT, monthDay } from '../services/dailyPlan'
 import { requestSync } from '../services/syncService'
 
 export function SettingsPage() {
@@ -128,7 +128,7 @@ export function SettingsPage() {
           />
         </label>
         <label>
-          単語を覚え切る目標日
+          定着目標日
           <input
             type="date"
             value={settings.learnByDate ?? ''}
@@ -139,11 +139,11 @@ export function SettingsPage() {
         </label>
         {settings.learnByDate && (
           <>
-            {plan && (
+            {plan?.introDeadline && (
               <p className="muted">
                 {plan.daysLeft !== null && plan.daysLeft > 0
-                  ? `今日の新規目安：${plan.baseQuota}語（残り${plan.unintroducedTotal + plan.introducedToday}語 ÷ 残り${plan.daysLeft}日）`
-                  : `今日の新規目安：${plan.baseQuota}語（目標日を過ぎているため残り${plan.unintroducedTotal + plan.introducedToday}語すべて）`}
+                  ? `定着目標 ${monthDay(settings.learnByDate)} → 新規の投入は ${monthDay(plan.introDeadline)}（導入締切）までに終えるペース。今日の新規目安 ${plan.baseQuota}語（残り${plan.unintroducedTotal + plan.introducedToday}語 ÷ 残り${plan.daysLeft}日）`
+                  : `定着目標 ${monthDay(settings.learnByDate)} → 導入締切 ${monthDay(plan.introDeadline)} を過ぎているため、定着に間に合わせるには残り${plan.unintroducedTotal + plan.introducedToday}語をすべて投入する必要があります。今日の新規目安 ${plan.baseQuota}語`}
               </p>
             )}
             <button

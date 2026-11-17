@@ -166,7 +166,7 @@ export interface AppSettings {
   promotionStabilityDays: number
   /** New cards per day when learnByDate is not set. Missing on records written before the daily plan; read it through ensureSettings(). */
   dailyNewLimit: number
-  /** Local YYYY-MM-DD by which every word should be introduced; null falls back to dailyNewLimit. */
+  /** Local YYYY-MM-DD by which every word should be mastered; null falls back to dailyNewLimit. */
   learnByDate: string | null
   dictionaryVersion: string | null
   lastBackupAt: string | null
