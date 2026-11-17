@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { AccountSection } from '../components/AccountSection'
-import { ensureSettings, userDb } from '../db/userDb'
+import { readSettings, userDb } from '../db/userDb'
 import { downloadBackup, restoreBackup } from '../services/backupService'
+import { computeDailyPlan, MAX_DAILY_NEW_LIMIT } from '../services/dailyPlan'
 import { requestSync } from '../services/syncService'
 
 export function SettingsPage() {
-  const settings = useLiveQuery(() => ensureSettings(), [])
+  const settings = useLiveQuery(() => readSettings(), [])
+  const plan = useLiveQuery(async () => {
+    const [cards, reviewLogs, current] = await Promise.all([
+      userDb.studyCards.toArray(),
+      userDb.reviewLogs.toArray(),
+      readSettings()
+    ])
+    return computeDailyPlan(cards, reviewLogs, current, new Date())
+  }, [])
   const input = useRef<HTMLInputElement>(null)
   const [message, setMessage] = useState('')
   const [storage, setStorage] = useState<string>('取得できません')
@@ -114,6 +123,49 @@ export function SettingsPage() {
             onChange={(event) =>
               void patchSettings({
                 promotionStabilityDays: Number(event.target.value)
+              })
+            }
+          />
+        </label>
+        <label>
+          単語を覚え切る目標日
+          <input
+            type="date"
+            value={settings.learnByDate ?? ''}
+            onChange={(event) =>
+              void patchSettings({ learnByDate: event.target.value || null })
+            }
+          />
+        </label>
+        {settings.learnByDate && (
+          <>
+            {plan && (
+              <p className="muted">
+                {plan.daysLeft !== null && plan.daysLeft > 0
+                  ? `今日の新規目安：${plan.baseQuota}語（残り${plan.unintroducedTotal + plan.introducedToday}語 ÷ 残り${plan.daysLeft}日）`
+                  : `今日の新規目安：${plan.baseQuota}語（目標日を過ぎているため残り${plan.unintroducedTotal + plan.introducedToday}語すべて）`}
+              </p>
+            )}
+            <button
+              className="secondary"
+              onClick={() => void patchSettings({ learnByDate: null })}
+            >
+              目標日を未設定にする
+            </button>
+          </>
+        )}
+        <label>
+          1日の新規単語数 <strong>{settings.dailyNewLimit}語</strong>
+          <span className="muted">目標日が未設定のときに使います</span>
+          <input
+            type="range"
+            min="0"
+            max={MAX_DAILY_NEW_LIMIT}
+            step="1"
+            value={settings.dailyNewLimit}
+            onChange={(event) =>
+              void patchSettings({
+                dailyNewLimit: Number(event.target.value)
               })
             }
           />

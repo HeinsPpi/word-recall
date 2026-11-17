@@ -18,7 +18,7 @@ describe('sync data minimization', () => {
   it('keeps dictionary and backup metadata local', () => {
     const settings: AppSettings = {
       id: 'settings', totalEncounteredWords: 100, desiredRetention: 0.9,
-      masteryStabilityDays: 30, promotionStabilityDays: 7, dictionaryVersion: 'local-only',
+      masteryStabilityDays: 30, promotionStabilityDays: 7, dailyNewLimit: 40, learnByDate: null, dictionaryVersion: 'local-only',
       lastBackupAt: '2026-10-06T00:00:00Z'
     }
     const remote = toRemotePayload('appSettings', settings)

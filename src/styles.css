@@ -286,6 +286,20 @@ h3 {
   font-size: 1.55rem;
   margin-top: 7px;
 }
+.daily-plan {
+  margin-top: 18px;
+}
+.daily-plan h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.daily-plan p {
+  margin: 4px 0;
+  font-size: 0.88rem;
+}
+.daily-plan .metric-row {
+  margin: 10px 0;
+}
 .expression-summary {
   padding: 15px 3px;
   border-bottom: 1px solid var(--line);
@@ -315,7 +329,8 @@ h3 {
 .manual-card input,
 .manual-card textarea,
 .memo textarea,
-.settings-section input[type='number'] {
+.settings-section input[type='number'],
+.settings-section input[type='date'] {
   width: 100%;
   min-height: 50px;
   border: 1px solid #cfd6df;

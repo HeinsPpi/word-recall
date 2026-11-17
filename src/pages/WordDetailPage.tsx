@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { dictionaryDb } from '../db/dictionaryDb'
-import { ensureSettings, userDb } from '../db/userDb'
+import { readSettings, userDb } from '../db/userDb'
 import type { UserWord } from '../types'
 import { retrievability } from '../services/fsrsService'
 import { cardStage } from '../utils/progress'
@@ -47,7 +47,7 @@ export function WordDetailPage({
           .reverse()
           .sortBy('reviewedAt')
       : []
-    const settings = await ensureSettings()
+    const settings = await readSettings()
     return {
       word,
       meanings,

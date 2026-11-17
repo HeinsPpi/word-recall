@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLiveQuery } from 'dexie-react-hooks'
 import { dictionaryDb } from '../db/dictionaryDb'
-import { ensureSettings, userDb } from '../db/userDb'
+import { ensureSettings, readSettings, userDb } from '../db/userDb'
 import type { ReviewLog, StudyCard, StudyPrompt } from '../types'
 import {
   expressionDetails,
@@ -18,6 +18,7 @@ import { SpeakButton } from '../components/SpeakButton'
 import { updateDailySnapshot } from '../services/userService'
 import { requestSync } from '../services/syncService'
 import { cardStage } from '../utils/progress'
+import { computeDailyPlan } from '../services/dailyPlan'
 
 interface StudyItem {
   card: StudyCard
@@ -156,7 +157,14 @@ async function loadItem(card: StudyCard): Promise<LoadedItem | null> {
 }
 
 export function StudyPage() {
-  const cards = useLiveQuery(() => userDb.studyCards.toArray(), [])
+  const source = useLiveQuery(async () => {
+    const [cards, reviewLogs, settings] = await Promise.all([
+      userDb.studyCards.toArray(),
+      userDb.reviewLogs.toArray(),
+      readSettings()
+    ])
+    return { cards, reviewLogs, settings }
+  }, [])
   const [queue, setQueue] = useState<StudyCard[] | null>(null)
   const [item, setItem] = useState<StudyItem | null>(null)
   const [index, setIndex] = useState(0)
@@ -179,21 +187,17 @@ export function StudyPage() {
     struggled: [] as string[]
   })
   useEffect(() => {
-    if (cards && queue === null) {
-      const now = new Date()
+    // The queue is fixed when the session starts; cards that fall due again mid-session wait for the next one.
+    if (source && queue === null)
       setQueue(
-        cards
-          .filter(
-            (c) => !c.introductionSeen || new Date(c.fsrsCardData.due) <= now
-          )
-          .sort(
-            (a, b) =>
-              Number(a.introductionSeen) - Number(b.introductionSeen) ||
-              a.fsrsCardData.due.localeCompare(b.fsrsCardData.due)
-          )
+        computeDailyPlan(
+          source.cards,
+          source.reviewLogs,
+          source.settings,
+          new Date()
+        ).queue
       )
-    }
-  }, [cards, queue])
+  }, [source, queue])
   useEffect(() => {
     if (!queue) return
     if (index >= queue.length) {
@@ -219,7 +223,7 @@ export function StudyPage() {
     return (
       <main className="page completion">
         <p className="eyebrow">SESSION COMPLETE</p>
-        <h1>今日の復習終了</h1>
+        <h1>今日の学習終了</h1>
         <div className="completion-grid">
           <div>
             <span>復習</span>

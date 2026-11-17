@@ -30,7 +30,7 @@ test('setup, search, expression selection, study, stats and backup', async ({ pa
   await expect(page.getByText('Correct answer')).toBeVisible()
   await expect(page.getByRole('region', { name: '定義を確認' })).toBeVisible()
   await page.getByRole('button', { name: 'Next' }).click()
-  await expect(page.getByRole('heading', { name: '今日の復習終了' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '今日の学習終了' })).toBeVisible()
   await page.getByRole('button', { name: 'ホーム' }).click()
   await expect(page.getByText('1 / 2 定着')).toHaveCount(0)
   await page.getByRole('button', { name: '統計' }).click()
