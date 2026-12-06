@@ -9,7 +9,7 @@ const DAY_MS = 86_400_000
 export interface DailyPlan {
   /** Introduced cards whose due time has passed, oldest due first. Never capped. */
   reviewCards: StudyCard[]
-  /** Not-yet-introduced cards allowed today: words before expressions, then by id. */
+  /** Not-yet-introduced cards allowed today, drawn at random from the whole unintroduced pool up to the quota. */
   newCards: StudyCard[]
   /** Cards whose first review log falls on today; they already used part of today's new-card quota. */
   introducedToday: number
@@ -83,7 +83,13 @@ export function masteryLeadDays(settings: Pick<AppSettings, 'masteryStabilityDay
   return settings.masteryStabilityDays + settings.promotionStabilityDays + 3
 }
 
-export function computeDailyPlan(cards: StudyCard[], reviewLogs: ReviewLog[], settings: AppSettings, now: Date): DailyPlan {
+export function computeDailyPlan(
+  cards: StudyCard[],
+  reviewLogs: ReviewLog[],
+  settings: AppSettings,
+  now: Date,
+  random: () => number = Math.random
+): DailyPlan {
   const today = localDateKey(now)
   const cardIds = new Set(cards.map((c) => c.id))
   const firstReviewByCard = new Map<string, number>()
@@ -117,9 +123,13 @@ export function computeDailyPlan(cards: StudyCard[], reviewLogs: ReviewLog[], se
     daysLeft === null ? dailyNewLimit(settings) : daysLeft <= 0 ? poolToday : Math.ceil(poolToday / daysLeft)
   const remainingNewQuota = Math.max(0, baseQuota - introducedToday)
 
-  const newCards = unintroduced
-    .sort((a, b) => Number(a.targetType !== 'word') - Number(b.targetType !== 'word') || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .slice(0, remainingNewQuota)
+  // Fisher–Yates on a copy, so words and expressions are drawn uniformly and `cards` keeps its order.
+  const shuffled = [...unintroduced]
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1))
+    ;[shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]]
+  }
+  const newCards = shuffled.slice(0, remainingNewQuota)
   const queue = [...newCards, ...reviewCards].sort(
     (a, b) =>
       Number(a.introductionSeen) - Number(b.introductionSeen) ||

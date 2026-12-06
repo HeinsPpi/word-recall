@@ -22,6 +22,16 @@ function introduced(id: string, due: Date): StudyCard {
 function log(cardId: string, reviewedAt: Date, id = `${cardId}-${reviewedAt.getTime()}`): ReviewLog {
   return { id, cardId, reviewedAt: reviewedAt.toISOString(), rating: 3, promptType: 'definition', userAnswer: '', expectedAnswer: '', usedHint: false, wasTypo: false, responseTimeMs: 0 }
 }
+/** Deterministic random source (mulberry32) for reproducible shuffles. */
+function seeded(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state + 0x6d2b79f5) | 0
+    let t = Math.imul(state ^ (state >>> 15), 1 | state)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296
+  }
+}
 function settings(overrides: Partial<AppSettings> = {}): AppSettings {
   return { ...defaultSettings, ...overrides }
 }
@@ -67,10 +77,28 @@ describe('fixed mode', () => {
     expect(plan.baseQuota).toBe(25)
     expect(plan.newCards).toHaveLength(25)
   })
-  it('picks words before expressions, then by id', () => {
+  it('draws from words and expressions alike, leaving the input order untouched', () => {
     const cards = [card('b'), card('a', { targetType: 'expression' }), card('c'), card('a2')]
-    const plan = computeDailyPlan(cards, [], settings({ dailyNewLimit: 3 }), NOW)
-    expect(plan.newCards.map((c) => c.id)).toEqual(['a2', 'b', 'c'])
+    // random() = 0 swaps each position with the first: [b, a, c, a2] -> [a, c, a2, b].
+    const plan = computeDailyPlan(cards, [], settings({ dailyNewLimit: 3 }), NOW, () => 0)
+    expect(plan.newCards.map((c) => c.id)).toEqual(['a', 'c', 'a2'])
+    expect(cards.map((c) => c.id)).toEqual(['b', 'a', 'c', 'a2'])
+  })
+  it('takes the whole pool when the quota covers it', () => {
+    const cards = [card('b'), card('a', { targetType: 'expression' }), card('c')]
+    const plan = computeDailyPlan(cards, [], settings({ dailyNewLimit: 10 }), NOW)
+    expect(new Set(plan.newCards.map((c) => c.id))).toEqual(new Set(['a', 'b', 'c']))
+  })
+  it('draws a random subset within the quota, reproducible with the same random source', () => {
+    const pool = unintroduced(100)
+    const plan = (seed: number) => computeDailyPlan(pool, [], settings({ dailyNewLimit: 10 }), NOW, seeded(seed))
+    const ids = (seed: number) => plan(seed).newCards.map((c) => c.id)
+    expect(ids(1)).toHaveLength(10)
+    expect(new Set(ids(1)).size).toBe(10)
+    expect(ids(1).every((id) => pool.some((c) => c.id === id))).toBe(true)
+    expect(ids(1)).toEqual(ids(1))
+    expect(ids(1)).not.toEqual(ids(2))
+    expect(ids(1)).not.toEqual(pool.slice(0, 10).map((c) => c.id))
   })
 })
 
